@@ -147,6 +147,13 @@
     }
     .photo-zone:hover { border-color: var(--green); }
     .photo-zone input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+    .video-zone { margin-top: 12px; padding: 14px 10px; }
+    .video-zone .photo-zone-icon { font-size: calc(24px * var(--fs)); margin-bottom: 4px; }
+    .video-list { margin-top: 8px; }
+    .video-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-top: 6px; background: var(--card, #fff); border: 1px solid var(--border, #ddd); border-radius: 10px; font-size: calc(13px * var(--fs)); }
+    .video-item .vname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .video-item .vsize { color: var(--muted); white-space: nowrap; }
+    .video-item .vdel { border: 0; background: transparent; font-size: calc(16px * var(--fs)); padding: 4px 8px; cursor: pointer; }
     .photo-zone-icon { font-size: calc(30px * var(--fs)); margin-bottom: 6px; }
     .photo-zone-label { font-size: calc(13px * var(--fs)); color: var(--muted); }
     .photo-status { display: none; margin-top: 8px; font-size: calc(13px * var(--fs)); color: var(--muted); }
@@ -311,6 +318,12 @@
           <div class="photo-status" id="photoStatus"></div>
           <div class="photo-grid" id="photoGrid"></div>
           <div class="err-msg" id="e-photos">Please add at least 1 photo</div>
+          <div class="photo-zone video-zone" id="videoZone">
+            <input type="file" id="videoInput" accept="video/*" multiple onchange="addVideos(this)">
+            <div class="photo-zone-icon">🎬</div>
+            <div class="photo-zone-label" id="l-videoLabel">加入影片（選填，最多 3 支，每支 200 MB 以內）</div>
+          </div>
+          <div class="video-list" id="videoList"></div>
         </div>
       </div>
 
@@ -416,7 +429,7 @@
 // Bump on every change to this file. The LINE in-app browser keeps serving a
 // cached copy of the page for a long time after an update; checkForUpdate()
 // compares this against the live file and reloads when they differ.
-const APP_VERSION = 'personal-2026-11-24.2';
+const APP_VERSION = 'personal-2026-11-27.1';
 
 const CFG = {
   // 個人版專用的 LIFF（LINE Login 頻道「個人照片表單」，與「謝喬幃」Messaging API 頻道在同一個 Provider「wei」）
@@ -427,6 +440,12 @@ const CFG = {
   PHOTO_UPLOAD_URL: 'https://jerry-hsieh.app.n8n.cloud/webhook/supervisor-photo',
   // Errors users hit are sent here ("Supervisor Form Error Report" n8n workflow → LINE to Jerry)
   ERROR_REPORT_URL: 'https://jerry-hsieh.app.n8n.cloud/webhook/supervisor-form-error',
+  // 影片不經 n8n：n8n 只開一個一次性的 Drive 上傳通道，手機直接分段傳到 Drive
+  VIDEO_START_URL: 'https://jerry-hsieh.app.n8n.cloud/webhook/personal-video-start',
+  VIDEO_DONE_URL:  'https://jerry-hsieh.app.n8n.cloud/webhook/personal-video-done',
+  MAX_VIDEOS: 3,
+  VIDEO_MAX_MB: 200,
+  VIDEO_CHUNK: 8 * 1024 * 1024, // 必須是 256 KB 的倍數
   MAX_PHOTOS: 20,
   PHOTO_MAX_PX: 1280,
   PHOTO_QUALITY: 0.70,
@@ -751,6 +770,7 @@ T.zh.hdrSub = '上傳到 Daily Work Logs';
 T.zh.msEmpty = '目前沒有可選的工程';
 let lang = 'zh';
 let photoFiles = [];
+let videoFiles = [];
 let lineUserId = null;
 let lineDisplayName = null;
 let currentPct = 0;
@@ -1033,6 +1053,114 @@ async function processPickedPhotos(files) {
   }
 }
 
+
+// ── Videos ──────────────────────────────────────────────────
+// 影片很大（50–500 MB），不能像照片那樣 base64 丟給 n8n。流程：
+//  1) POST personal-video-start → n8n 在 Drive 開一個 resumable 上傳通道，回傳通道網址
+//  2) 手機用 PUT 把影片分段（8 MB）直接傳到 Drive
+//  3) POST personal-video-done → n8n 把檔案設成「知道連結者可檢視」，回傳連結
+const videoUrlCache = new WeakMap();
+function fmtMB(n) { return (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB'; }
+
+function addVideos(input) {
+  const files = Array.from(input.files);
+  input.value = '';
+  const maxBytes = CFG.VIDEO_MAX_MB * 1048576;
+  const msgs = [];
+  for (const f of files) {
+    if (videoFiles.length >= CFG.MAX_VIDEOS) { msgs.push(`最多 ${CFG.MAX_VIDEOS} 支影片，多的沒有加入`); break; }
+    if (f.size > maxBytes) { msgs.push(`「${f.name}」${fmtMB(f.size)}，超過 ${CFG.VIDEO_MAX_MB} MB 沒有加入`); continue; }
+    if (!f.size) { msgs.push(`「${f.name}」是空檔案（可能還沒下載到手機）`); continue; }
+    videoFiles.push(f);
+  }
+  if (msgs.length) alert(msgs.join('\n'));
+  renderVideos();
+  document.getElementById('f-photos').classList.remove('err');
+}
+function removeVideo(i) { videoFiles.splice(i, 1); renderVideos(); }
+function renderVideos() {
+  const box = document.getElementById('videoList');
+  box.textContent = '';
+  videoFiles.forEach((f, i) => {
+    const row = document.createElement('div'); row.className = 'video-item';
+    const n = document.createElement('span'); n.className = 'vname'; n.textContent = '🎬 ' + (f.name || `video_${i + 1}`);
+    const sz = document.createElement('span'); sz.className = 'vsize'; sz.textContent = fmtMB(f.size);
+    const d = document.createElement('button'); d.type = 'button'; d.className = 'vdel'; d.textContent = '✕';
+    d.addEventListener('click', () => removeVideo(i));
+    row.append(n, sz, d); box.appendChild(row);
+  });
+  const lbl = document.getElementById('l-videoLabel');
+  if (lbl) lbl.textContent = videoFiles.length
+    ? `已選 ${videoFiles.length} 支，點此再加入（最多 ${CFG.MAX_VIDEOS} 支）`
+    : `加入影片（選填，最多 ${CFG.MAX_VIDEOS} 支，每支 ${CFG.VIDEO_MAX_MB} MB 以內）`;
+}
+
+async function postJson(url, body, timeoutMs = 60000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.success) throw new Error(`HTTP ${r.status}: ${j.message || (j.error && j.error.message) || 'no response body'}`);
+    return j.data;
+  } finally { clearTimeout(timer); }
+}
+
+// PUT 一段到 Drive 通道。回傳 { done, json }；中途段 Drive 回 308。
+function putChunk(sessionUrl, blob, start, total, onBytes) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', sessionUrl);
+    xhr.setRequestHeader('Content-Range', `bytes ${start}-${start + blob.size - 1}/${total}`);
+    xhr.timeout = 180000;
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onBytes(start + e.loaded); };
+    xhr.onload = () => {
+      if (xhr.status === 308) return resolve({ done: false });
+      if (xhr.status === 200 || xhr.status === 201) {
+        let json = {}; try { json = JSON.parse(xhr.responseText); } catch (_) {}
+        return resolve({ done: true, json });
+      }
+      reject(new Error(`Drive HTTP ${xhr.status}`));
+    };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.ontimeout = () => reject(new Error('chunk timed out'));
+    xhr.send(blob);
+  });
+}
+
+async function uploadVideoOnce(file, fileName, projectName, onFrac) {
+  const mimeType = file.type || 'video/mp4';
+  const sess = await postJson(CFG.VIDEO_START_URL, { fileName, mimeType, size: file.size, projectName, origin: location.origin });
+  let start = 0, fileId = '';
+  while (start < file.size) {
+    const end = Math.min(start + CFG.VIDEO_CHUNK, file.size);
+    const r = await putChunk(sess.uploadUrl, file.slice(start, end), start, file.size, b => onFrac(b / file.size));
+    start = end;
+    onFrac(start / file.size);
+    if (r.done) fileId = r.json.id || '';
+  }
+  if (!fileId) throw new Error('Drive did not return a file id');
+  const done = await postJson(CFG.VIDEO_DONE_URL, { fileId, origin: location.origin });
+  return done.viewUrl;
+}
+
+// 失敗就整支重傳（最多 3 次）；成功的結果依 File 快取，重送時不會重複上傳。
+async function uploadVideoWithRetry(file, fileName, projectName, onFrac, maxRetries = 2) {
+  if (videoUrlCache.has(file)) { onFrac(1); return { ok: true, url: videoUrlCache.get(file) }; }
+  let lastErr;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const url = await uploadVideoOnce(file, fileName, projectName, onFrac);
+      videoUrlCache.set(file, url);
+      return { ok: true, url };
+    } catch (e) {
+      lastErr = e; onFrac(0);
+      if (attempt < maxRetries) await new Promise(r => setTimeout(r, 3000 * (attempt + 1)));
+    }
+  }
+  return { ok: false, error: lastErr };
+}
+
 function setPhotoStatus(msg) {
   const el = document.getElementById('photoStatus');
   el.textContent = msg;
@@ -1238,7 +1366,7 @@ function validate(data) {
   });
   // This form exists to send photos, so at least one is required
   const photosEl = document.getElementById('f-photos');
-  if (!photoFiles.length && !photoBusy) { photosEl.classList.add('err'); ok = false; }
+  if (!photoFiles.length && !videoFiles.length && !photoBusy) { photosEl.classList.add('err'); ok = false; }
   else photosEl.classList.remove('err');
   if (!ok) {
     const first = document.querySelector('.field.err');
@@ -1453,10 +1581,10 @@ let lastSubmitTimedOut = false;
 function renderErrorDetail() {
   const el = document.getElementById('errorDetail');
   el.textContent = lastPhotoFail
-    ? T[lang].photoFailBlock(lastPhotoFail.failed, lastPhotoFail.total) + (lastPhotoFail.reason ? `\n(${lastPhotoFail.reason})` : '')
+    ? (lastPhotoFail.isVideo ? `⚠️ ${lastPhotoFail.failed}/${lastPhotoFail.total} 支影片上傳失敗，回報尚未送出。請確認網路後按「重送」，已上傳成功的不會重傳。` : T[lang].photoFailBlock(lastPhotoFail.failed, lastPhotoFail.total)) + (lastPhotoFail.reason ? `\n(${lastPhotoFail.reason})` : '')
     : lastSubmitTimedOut ? T[lang].submitTimeout : '';
   el.style.display = (lastPhotoFail || lastSubmitTimedOut) ? 'block' : 'none';
-  document.getElementById('skipPhotosBtn').style.display = (lastPhotoFail && lastPhotoFail.failed < lastPhotoFail.total) ? 'block' : 'none';
+  document.getElementById('skipPhotosBtn').style.display = (lastPhotoFail && !lastPhotoFail.isVideo && lastPhotoFail.failed < lastPhotoFail.total) ? 'block' : 'none';
 }
 
 // "Skip failed photos": send the report with only the photos that already
@@ -1501,7 +1629,21 @@ async function proceedSubmit() {
   try {
     // Step 1: upload photos in parallel with retry — real, count-based progress
     const hasPhotos = photoFiles.length > 0;
-    const photoSpan = hasPhotos ? 60 : 0; // % of the bar reserved for photo uploads
+    const hasVideos = videoFiles.length > 0;
+    const photoSpan = (hasPhotos || hasVideos) ? 60 : 0;
+    const V_WEIGHT = 5; // 一支影片的進度權重相當於 5 張照片
+    let photosDone = 0; const vFrac = videoFiles.map(() => 0);
+    const mediaTotal = photoFiles.length + videoFiles.length * V_WEIGHT;
+    const paintMedia = () => {
+      const vDone = vFrac.filter(x => x >= 1).length;
+      const cur = vFrac.find(x => x < 1) || 0;
+      const sub = [
+        hasPhotos ? `照片 ${photosDone}/${photoFiles.length}` : '',
+        hasVideos ? `影片 ${vDone}/${videoFiles.length}` + (vDone < videoFiles.length ? ` (${Math.round(100 * cur)}%)` : '') : '',
+      ].filter(Boolean).join('・');
+      setStep('photos', 'active', sub);
+      setProgress(((photosDone + vFrac.reduce((a, b) => a + b, 0) * V_WEIGHT) / mediaTotal) * photoSpan);
+    }; // % of the bar reserved for photo uploads
     let photoUrls = [];
     if (hasPhotos && skipFailed) {
       // Use only photos uploaded on an earlier attempt; don't retry the rest
@@ -1519,8 +1661,7 @@ async function proceedSubmit() {
         photoNamePrefix = `${raw.date}_personal_${stamp}`;
       }
       const results = await uploadAllPhotos(photoFiles, photoNamePrefix, raw.projectName, (done, total) => {
-        setStep('photos', 'active', `${done}/${total}`);
-        setProgress((done / total) * photoSpan);
+        photosDone = done; paintMedia();
       });
       photoUrls = results.filter(r => r.ok).map(r => r.url);
       failedPhotoCount = results.filter(r => !r.ok).length;
@@ -1534,8 +1675,34 @@ async function proceedSubmit() {
         });
       }
     }
+    // 影片：照片都上傳成功才開始，一支一支傳（第一支先建好工程資料夾，避免重複建立）
+    let videoUrls = [];
+    let failedVideoCount = 0, firstVideoError = '';
+    if (hasVideos && !failedPhotoCount) {
+      if (!photoNamePrefix) {
+        const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+        photoNamePrefix = `${raw.date}_personal_${stamp}`;
+      }
+      for (let i = 0; i < videoFiles.length; i++) {
+        const ext = ((videoFiles[i].name || '').match(/\.[A-Za-z0-9]{2,4}$/) || ['.mp4'])[0].toLowerCase();
+        const vname = `${photoNamePrefix}_video${String(i + 1).padStart(2, '0')}${ext}`;
+        const r = await uploadVideoWithRetry(videoFiles[i], vname, raw.projectName, f => { vFrac[i] = f; paintMedia(); });
+        if (r.ok) { videoUrls.push(r.url); vFrac[i] = 1; }
+        else { failedVideoCount++; if (!firstVideoError) firstVideoError = String((r.error && r.error.message) || r.error || ''); }
+      }
+      paintMedia();
+      if (failedVideoCount) {
+        reportError('video_upload_failed', `${failedVideoCount} of ${videoFiles.length} video(s) failed to upload`, { error: firstVideoError });
+        setStep('photos', 'error', `影片 ${videoUrls.length}/${videoFiles.length}`);
+        lastPhotoFail = { failed: failedVideoCount, total: videoFiles.length, reason: firstVideoError, isVideo: true };
+        renderErrorDetail();
+        throw new Error(`${failedVideoCount} video upload(s) failed`);
+      }
+    }
     setStep('photos', failedPhotoCount ? 'error' : 'done',
-      hasPhotos ? `${photoUrls.length}/${photoFiles.length}` : t.noPhotos);
+      (hasPhotos || hasVideos)
+        ? [hasPhotos ? `照片 ${photoUrls.length}/${photoFiles.length}` : '', hasVideos ? `影片 ${videoUrls.length}/${videoFiles.length}` : ''].filter(Boolean).join('・')
+        : t.noPhotos);
     // Every photo must be uploaded before the report is generated — a report
     // silently missing site photos is worse than asking the user to retry.
     if (failedPhotoCount > 0) {
@@ -1559,6 +1726,8 @@ async function proceedSubmit() {
       filledDate: localDateStr(filledAt || new Date()),
       photoUrls,
       photoCount: photoUrls.length,
+      videoUrls,
+      videoCount: videoUrls.length,
       skippedPhotoCount,
       reportType: 'personal',
       // Project names are the dedupe key; the Notion page URLs let n8n set
