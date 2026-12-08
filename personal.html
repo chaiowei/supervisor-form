@@ -100,6 +100,8 @@
       padding-right: 34px;
     }
     textarea { min-height: 80px; resize: vertical; }
+    /* 工作紀錄文字框：隨內容長高（不支援的瀏覽器維持固定高度＋可捲動） */
+    .log-text { field-sizing: content; width: 100%; height: auto; min-block-size: 5lh; max-block-size: 14lh; }
     .date-late { display: none; margin-top: 6px; font-size: calc(13px * var(--fs)); font-weight: 600; color: #a05a00; }
     /* Error state */
     .err-msg { display: none; color: var(--red); font-size: calc(11px * var(--fs)); margin-top: 4px; }
@@ -303,6 +305,19 @@
           <input type="date" name="date" id="i-date">
           <div class="date-late" id="dateLateHint"></div>
           <div class="err-msg" id="e-date">Required / จำเป็น</div>
+        </div>
+      </div>
+
+      <!-- 工作紀錄（選填） -->
+      <div class="card">
+        <div class="sec-title">工作紀錄（選填）</div>
+        <div class="field" id="f-progressDesc">
+          <label><span>今日工作內容</span></label>
+          <textarea class="log-text" name="progressDesc" id="i-progressDesc" rows="5" maxlength="4000" placeholder="今天做了什麼、進度到哪（可不填）"></textarea>
+        </div>
+        <div class="field" id="f-issuesText">
+          <label><span>問題／待辦</span></label>
+          <textarea class="log-text" name="issuesText" id="i-issuesText" rows="4" maxlength="4000" placeholder="遇到的問題、明天要追的事（可不填）"></textarea>
         </div>
       </div>
 
@@ -723,7 +738,7 @@ const T = {
     submitTimeout: '送出報告逾時，請確認網路後按「重新送出」。',
     'i-constructionArea': '例如：A棟、3區',
     submitLabel: '送出照片',
-    'e-photos': '請至少加入 1 張照片',
+    'e-photos': '請至少加入照片、影片，或填寫工作紀錄',
     successTitle: '送出成功！',
     successMsg: '照片已成功送出，您即將透過 LINE 收到確認訊息。',
     errorTitle: '送出失敗',
@@ -1364,9 +1379,10 @@ function validate(data) {
       if (el) el.classList.remove('err');
     }
   });
-  // This form exists to send photos, so at least one is required
+  // 照片、影片、工作紀錄皆為選填，但至少要有一項才有東西可送
   const photosEl = document.getElementById('f-photos');
-  if (!photoFiles.length && !videoFiles.length && !photoBusy) { photosEl.classList.add('err'); ok = false; }
+  const hasText = String(data.progressDesc || '').trim() || String(data.issuesText || '').trim();
+  if (!photoFiles.length && !videoFiles.length && !hasText && !photoBusy) { photosEl.classList.add('err'); ok = false; }
   else photosEl.classList.remove('err');
   if (!ok) {
     const first = document.querySelector('.field.err');
@@ -1505,8 +1521,14 @@ function showConfirmScreen(raw) {
     const safe = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     return `<div class="confirm-row"><div class="confirm-label">${label}</div><div class="confirm-value">${safe}</div></div>`;
   }).join('');
+  const logRow = [['progressDesc', '今日工作內容'], ['issuesText', '問題／待辦']].map(([k, label]) => {
+    const v = String(raw[k] || '').trim();
+    if (!v) return '';
+    const safe = v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return `<div class="confirm-row"><div class="confirm-label">${label}</div><div class="confirm-value" style="white-space:pre-wrap">${safe}</div></div>`;
+  }).join('');
   const photoRow = `<div class="confirm-row"><div class="confirm-label">${t.photoCountLbl}</div><div class="confirm-value">${photoFiles.length}</div></div>`;
-  document.getElementById('confirmSummary').innerHTML = rows + photoRow;
+  document.getElementById('confirmSummary').innerHTML = rows + logRow + photoRow;
   showScreen('confirmScreen');
 }
 
